@@ -2471,9 +2471,10 @@
             // Precio unitario editable (es el precio base del ítem; el descuento se aplica encima)
             const priceDisplay = `
                 <span class="inline-flex items-center gap-1">
-                    <span class="text-gray-500">$</span><input type="number" min="0" step="0.01" value="${item.price.toFixed(2)}"
-                        class="field px-1.5 py-0.5 text-xs w-20 tabular-nums" title="Precio unitario"
-                        onclick="event.stopPropagation()" onkeydown="if(event.key==='Enter')this.blur()"
+                    <span class="text-gray-400">Precio c/u ✏️ $</span><input type="number" min="0" step="0.01" value="${item.price.toFixed(2)}"
+                        class="field px-1.5 py-0.5 text-xs w-20 tabular-nums text-gray-100" style="border-color:rgba(137,180,250,0.45);"
+                        title="Editá el precio unitario y apretá Enter"
+                        onclick="event.stopPropagation()" onfocus="this.select()" onkeydown="if(event.key==='Enter')this.blur()"
                         onchange="updateBoxPrice(${id}, this.value, this)">
                     ${discount > 0 ? `<span class="text-yellow-300">→ $${discountedPrice.toFixed(1)}</span>` : ''}
                 </span>`;
