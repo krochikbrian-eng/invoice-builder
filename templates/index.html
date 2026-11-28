@@ -2392,6 +2392,42 @@
         renderItems();
     }
 
+    // Editar el precio unitario desde la caja: se guarda en el ítem, así el invoice,
+    // la re-descarga y el historial usan el mismo precio.
+    async function updateBoxPrice(itemId, raw, el) {
+        const entry = boxItems.get(itemId);
+        if (!entry) return;
+        const prev = entry.item.price;
+        const price = Math.round(Number(String(raw).replace(',', '.')) * 100) / 100;
+        if (!isFinite(price) || price < 0) {
+            toast('Precio inválido', 'warning');
+            if (el) el.value = prev.toFixed(2);
+            return;
+        }
+        if (Math.abs(price - prev) < 0.001) { if (el) el.value = prev.toFixed(2); return; }
+        try {
+            const res = await fetch(`/api/items/${itemId}`, {
+                method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ price })
+            });
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                toast(d.error || 'No se pudo guardar el precio', 'error');
+                if (el) el.value = prev.toFixed(2);
+                return;
+            }
+            entry.item.price = price;
+            const it = allItems.find(i => i.id === itemId);
+            if (it) it.price = price;
+            renderBox();
+            renderItems();
+            toast(`Precio: $${prev.toFixed(2)} → $${price.toFixed(2)}`, 'success');
+        } catch (err) {
+            toast('Error: ' + err.message, 'error');
+            if (el) el.value = prev.toFixed(2);
+        }
+    }
+
     function updateBoxQty(itemId, qty) {
         const entry = boxItems.get(itemId);
         if (entry) {
@@ -2432,15 +2468,21 @@
             const amount = discountedPrice * qty;
             total += amount;
             subtotal += item.price * qty;
-            const priceDisplay = discount > 0
-                ? `<span class="text-gray-500 line-through text-xs">$${item.price.toFixed(2)}</span> <span class="text-yellow-300">$${discountedPrice.toFixed(1)}</span>`
-                : `$${item.price.toFixed(2)}`;
+            // Precio unitario editable (es el precio base del ítem; el descuento se aplica encima)
+            const priceDisplay = `
+                <span class="inline-flex items-center gap-1">
+                    <span class="text-gray-500">$</span><input type="number" min="0" step="0.01" value="${item.price.toFixed(2)}"
+                        class="field px-1.5 py-0.5 text-xs w-20 tabular-nums" title="Precio unitario"
+                        onclick="event.stopPropagation()" onkeydown="if(event.key==='Enter')this.blur()"
+                        onchange="updateBoxPrice(${id}, this.value, this)">
+                    ${discount > 0 ? `<span class="text-yellow-300">→ $${discountedPrice.toFixed(1)}</span>` : ''}
+                </span>`;
             html.push(`
                 <div class="card p-2.5 flex items-center gap-2 hover:border-blue-400/30 transition-all duration-200" data-box-id="${id}">
                     <span class="drag-handle cursor-grab active:cursor-grabbing text-gray-500 hover:text-gray-300 px-1">⠿</span>
                     <div class="flex-1 min-w-0">
                         <p class="text-xs truncate copyable" title="Click para copiar el título" onclick="copyItemField(${id}, 'title', this)">${escHtml(item.title.substring(0, 60))}</p>
-                        <span class="text-xs text-gray-400">${priceDisplay}</span>
+                        <div class="text-xs text-gray-400 mt-0.5">${priceDisplay}</div>
                     </div>
                     <input type="number" value="${qty}" min="1"
                            class="field w-14 px-2 py-1 text-xs text-center"
