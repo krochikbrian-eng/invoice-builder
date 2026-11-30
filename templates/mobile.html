@@ -14,7 +14,7 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
         * { -webkit-tap-highlight-color: transparent; box-sizing: border-box; }
-        body { background: #11111b; color: #cdd6f4; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; overscroll-behavior: none; }
+        body { background: #11111b; color: #cdd6f4; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; overscroll-behavior: none; overflow-x: hidden; }
         .card { background: #1e1e2e; border: 1px solid #313244; border-radius: 0.75rem; }
         .card-hover:active { border-color: #89b4fa; }
         .btn-primary { background: #89b4fa; color: #1e1e2e; font-weight: 700; min-height: 44px; }
@@ -197,6 +197,8 @@
         /* Legacy remove-btn for item list */
         .remove-btn { color: #f38ba8; font-size: 1.4rem; line-height: 1; padding: 6px 10px; min-height: 44px; min-width: 44px; display: flex; align-items: center; justify-content: center; border: none; background: none; cursor: pointer; }
         .remove-btn:active { background: rgba(243,139,168,0.15); border-radius: 6px; }
+        .item-actions { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
+        .item-actions .remove-btn { font-size: 1.25rem; }
 
         /* Box summary — clean 3-col grid */
         .box-summary-grid {
@@ -1638,22 +1640,24 @@ function renderItems() {
                 ${item.multi_item ? '<span class="badge" style="background:rgba(203,166,247,0.2);color:#cba6f7;">Multi</span>' : ''}
             </div>
 
-            <!-- Status + Actions row -->
-            <div class="flex items-center justify-between mt-3 pt-2" style="border-top:1px solid rgba(255,255,255,0.06);">
-                <select onchange="changeItemStatus(${item.id}, this.value)" class="field text-xs py-2" style="min-height:44px; font-size:0.75rem; padding-top:6px; padding-bottom:6px;">
-                    <option value="pending" ${item.status==='pending'?'selected':''}>⏳ Pendiente</option>
-                    <option value="invoiced" ${item.status==='invoiced'?'selected':''}>📄 Facturado${item.invoice_number?' #'+item.invoice_number:''}</option>
-                    <option value="sent" ${item.status==='sent'?'selected':''}>✈️ Enviado</option>
-                </select>
-                <select onchange="changeItemType(${item.id}, this.value)" class="field text-xs py-2 ml-2" style="min-height:44px; font-size:0.75rem; padding-top:6px; padding-bottom:6px;" title="Tipo">
-                    ${typeOptionsHtml((item.item_type||'comercial'))}
-                </select>
-                <div class="flex items-center gap-2 ml-2">
-                    <button onclick="openEditItemModal(${item.id})" class="remove-btn" title="Editar título y tracking" style="color:#89b4fa;">✏️</button>
+            <!-- Estado + tipo (fila 1) y acciones (fila 2): así nada se sale de la pantalla -->
+            <div class="mt-3 pt-2" style="border-top:1px solid rgba(255,255,255,0.06);">
+                <div style="display:flex; gap:8px;">
+                    <select onchange="changeItemStatus(${item.id}, this.value)" class="field text-xs" style="flex:1; min-width:0; min-height:42px; font-size:0.78rem; padding:6px 8px;">
+                        <option value="pending" ${item.status==='pending'?'selected':''}>⏳ Pendiente</option>
+                        <option value="invoiced" ${item.status==='invoiced'?'selected':''}>📄 Facturado${item.invoice_number?' #'+item.invoice_number:''}</option>
+                        <option value="sent" ${item.status==='sent'?'selected':''}>✈️ Enviado</option>
+                    </select>
+                    <select onchange="changeItemType(${item.id}, this.value)" class="field text-xs" style="flex:1; min-width:0; min-height:42px; font-size:0.78rem; padding:6px 8px;" title="Tipo">
+                        ${typeOptionsHtml((item.item_type||'comercial'))}
+                    </select>
+                </div>
+                <div class="item-actions">
+                    <button onclick="openEditItemModal(${item.id})" class="remove-btn" title="Editar" style="color:#89b4fa;">✏️</button>
                     ${item.weight == null ? `<button id="w-btn-${item.id}" onclick="autoWeight(${item.id})" class="remove-btn" title="Buscar el peso" style="color:#89b4fa;">⚖️</button>` : ''}
                     ${item.qty > 1 ? `<button onclick="splitItem(${item.id})" class="remove-btn" title="Dividir en dos" style="color:#cba6f7;">✂️</button>` : ''}
-                    ${(item.item_type === 'almacen' && item.status === 'pending') ? `<button id="wh-btn-${item.id}" onclick="sendToWarehouse(${item.id})" class="remove-btn" style="color:#a6e3a1;">🏬</button>` : ''}
-                    <button onclick="deleteItem(${item.id}, '${escHtml(item.title.substring(0,40)).replace(/'/g,"\\'")}')" class="remove-btn" title="Eliminar">🗑️</button>
+                    ${(item.item_type === 'almacen' && item.status === 'pending') ? `<button id="wh-btn-${item.id}" onclick="sendToWarehouse(${item.id})" class="remove-btn" title="Enviar MeliOS" style="color:#a6e3a1;">🏬</button>` : ''}
+                    <button onclick="deleteItem(${item.id}, '${escHtml(item.title.substring(0,40)).replace(/'/g,"\\'")}')" class="remove-btn" title="Eliminar" style="margin-left:auto;">🗑️</button>
                 </div>
             </div>
         </div>`;
