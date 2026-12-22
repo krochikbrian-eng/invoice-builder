@@ -474,6 +474,18 @@
                 <p id="wh-status" class="text-xs mt-2" style="color:#585b70;"></p>
             </div>
 
+            <!-- Keepa -->
+            <div class="card section-card">
+                <div class="section-title">📦 Keepa (peso y medidas)</div>
+                <div class="section-desc">Primera fuente para peso y medidas del paquete. Si no está, MeliOS y después IA.</div>
+                <div class="flex gap-2">
+                    <input type="password" id="keepa-key" placeholder="API key de Keepa" style="flex:1;"
+                           onkeydown="if(event.key==='Enter')saveKeepaCfg()">
+                    <button onclick="saveKeepaCfg()" class="btn-primary px-4 rounded-xl text-sm" style="min-width:90px;">Guardar</button>
+                </div>
+                <p id="keepa-status" class="text-xs mt-2" style="color:#585b70;"></p>
+            </div>
+
             <!-- Estimación de peso con IA -->
             <div class="card section-card">
                 <div class="section-title">🤖 Estimar pesos con IA (Gemini)</div>
@@ -993,6 +1005,38 @@ async function saveWarehouseCfg() {
     loadWarehouseCfg();
 }
 
+// ─── Config de Keepa ────────────────────────────────────────────────
+async function loadKeepaCfg() {
+    try {
+        const d = await (await fetch('/api/config/keepa')).json();
+        const el = document.getElementById('keepa-status');
+        if (!el) return;
+        el.textContent = d.configured
+            ? (d.from_env ? 'API key: configurada en el servidor (variable de entorno) ✓' : 'API key: configurada ✓')
+            : 'API key: sin configurar — se usa MeliOS y la IA';
+        el.style.color = d.configured ? '#a6e3a1' : '#f9e2af';
+    } catch (e) {}
+}
+async function saveKeepaCfg() {
+    const input = document.getElementById('keepa-key');
+    const res = await fetch('/api/config/keepa', {
+        method: 'PUT', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ api_key: input.value })
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) { toast(d.error || 'Error al guardar', 'error'); return; }
+    input.value = '';
+    toast(d.configured ? 'API key de Keepa guardada' : 'API key de Keepa borrada', 'success');
+    loadKeepaCfg();
+}
+async function testKeepa() {
+    const el = document.getElementById('keepa-status');
+    if (el) { el.textContent = 'Probando…'; el.style.color = '#9399b2'; }
+    const res = await fetch('/api/config/keepa/test', { method: 'POST' });
+    const d = await res.json().catch(() => ({}));
+    if (el) { el.textContent = res.ok ? d.message : (d.error || 'Error'); el.style.color = res.ok ? '#a6e3a1' : '#f38ba8'; }
+}
+
 // ─── Config de Gemini ───────────────────────────────────────────────
 async function loadGeminiCfg() {
     try {
@@ -1200,7 +1244,7 @@ async function autoWeight(itemId) {
         const d = await res.json().catch(() => ({}));
         if (res.ok) {
             const it = allItems.find(i => i.id === itemId);
-            if (it) it.weight = d.weight;
+            if (it) { it.weight = d.weight; if (d.dims) it.dims = d.dims; }
             toast(d.message || 'Peso completado', 'success');
             renderItems();
             refreshFillWeightsBtn();
@@ -1500,7 +1544,7 @@ function showTab(name) {
     if (name === 'items') loadItems();
     if (name === 'history') loadHistory();
     if (name === 'box') updateNextInvoice();
-    if (name === 'config') { renderPOs(); loadAccountEmails(); loadTrackingCfg(); loadWarehouseCfg(); loadGeminiCfg(); loadInvoiceCounter(); loadEmailConfig(); loadResendCfg(); }
+    if (name === 'config') { renderPOs(); loadAccountEmails(); loadTrackingCfg(); loadWarehouseCfg(); loadKeepaCfg(); loadGeminiCfg(); loadInvoiceCounter(); loadEmailConfig(); loadResendCfg(); }
     localStorage.setItem('lastTab', name);
 }
 
@@ -1634,7 +1678,7 @@ function renderItems() {
             <div class="item-meta flex flex-wrap gap-x-4 gap-y-1">
                 <span>💲 <span>$${item.price.toFixed(2)} × ${item.qty}</span></span>
                 <span>📅 <span>${item.order_date || '—'}</span></span>
-                ${item.weight != null ? `<span>⚖️ <span>${Number(item.weight)} kg</span></span>` : ''}
+                ${item.weight != null ? `<span>⚖️ <span>${Number(item.weight)} kg${Array.isArray(item.dims) && item.dims.every(x => x) ? ' · ' + item.dims.map(Number).join('×') + ' cm' : ''}</span></span>` : ''}
                 ${item.asin ? `<span style="cursor:pointer;" onclick="copyTracking('${item.asin.replace(/'/g, "\\'")}')">ASIN: <span style="color:#89b4fa; font-family:monospace;">${item.asin}</span></span>` : ''}
                 ${item.tracking ? `<span style="cursor:pointer;" onclick="copyTracking('${item.tracking.replace(/'/g, "\\'")}')">📦 <span style="font-family:monospace; font-size:0.68rem;">${item.tracking.substring(0,22)}${item.tracking.length>22?'…':''}</span></span>` : ''}
                 ${item.multi_item ? '<span class="badge" style="background:rgba(203,166,247,0.2);color:#cba6f7;">Multi</span>' : ''}

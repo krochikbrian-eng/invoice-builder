@@ -201,7 +201,7 @@ def _migrate_config(cfg):
     if 'companies' not in cfg:
         flat = {k: cfg[k] for k in _COMPANY_KEYS if k in cfg}
         flat.setdefault('accepted_pos', list(DEFAULT_CONFIG['accepted_pos']))
-        globals_kept = {k: cfg[k] for k in ('tracking_api_key', 'warehouse_api_key', 'gemini_api_key', 'gemini_model', 'item_types') if k in cfg}
+        globals_kept = {k: cfg[k] for k in ('tracking_api_key', 'warehouse_api_key', 'gemini_api_key', 'gemini_model', 'item_types', 'keepa_api_key') if k in cfg}
         cfg = {'companies': {'zero': flat}, **globals_kept}
     cfg.setdefault('companies', {})
     for comp in VALID_COMPANIES:
@@ -583,6 +583,13 @@ def init_db():
         )
     """)
     conn.commit()
+    # Migration: medidas del paquete en cm (las trae Keepa). NULL = sin dato.
+    for _col in ('pkg_length', 'pkg_width', 'pkg_height'):
+        try:
+            conn.execute(f"ALTER TABLE items ADD COLUMN {_col} REAL")
+            conn.commit()
+        except Exception:
+            pass  # Column already exists
     # Migration: si el ítem salió de dividir otro, el id del ítem original (raíz).
     # Sirve para listarlo justo debajo del original.
     try:
@@ -780,6 +787,80 @@ def peso_por_asin(asin, company):
                 if kg:
                     return kg
     return None
+
+# ─── Keepa: peso y medidas del paquete por ASIN (fuente principal) ──────────
+KEEPA_URL = 'https://api.keepa.com/product'
+KEEPA_DOMAIN = int(os.environ.get('KEEPA_DOMAIN', '1'))   # 1 = amazon.com
+
+def get_keepa_api_key():
+    """Clave de Keepa: del entorno (preferido) o del config. Nunca del código."""
+    return (os.environ.get('KEEPA_API_KEY', '')
+            or load_config().get('keepa_api_key', '') or '').strip()
+
+def keepa_call(asin, timeout=20):
+    """Consulta un ASIN en Keepa. Devuelve (producto | None, info) — info trae tokens/errores."""
+    import gzip, urllib.parse
+    key = get_keepa_api_key()
+    if not key or not asin:
+        return None, {'error': 'sin clave' if not key else 'sin ASIN'}
+    # Keepa solo acepta la clave como parámetro de la URL; la llamada va directo a su API
+    url = KEEPA_URL + '?' + urllib.parse.urlencode({'key': key, 'domain': KEEPA_DOMAIN, 'asin': asin})
+    req = urllib.request.Request(url, headers={'Accept-Encoding': 'gzip'})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+            if resp.headers.get('Content-Encoding') == 'gzip':
+                raw = gzip.decompress(raw)
+            data = _json.loads(raw.decode() or '{}')
+    except urllib.error.HTTPError as e:
+        try:
+            raw = e.read()
+            data = _json.loads(gzip.decompress(raw) if raw[:2] == b'\x1f\x8b' else raw)
+        except Exception:
+            data = {}
+        return None, {'error': f'HTTP {e.code}', 'tokensLeft': data.get('tokensLeft')}
+    except Exception as e:
+        app.logger.warning('keepa falló para %s: %s', asin, e)
+        return None, {'error': str(e)}
+    info = {'tokensLeft': data.get('tokensLeft'), 'refillIn': data.get('refillIn'),
+            'error': (data.get('error') or {}).get('message') if isinstance(data.get('error'), dict) else data.get('error')}
+    prods = data.get('products') or []
+    return (prods[0] if prods and isinstance(prods[0], dict) else None), info
+
+def _keepa_num(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if v > 0 else None      # Keepa usa -1 / 0 cuando no hay dato
+
+def keepa_paquete(asin):
+    """Peso (kg) y medidas (cm) del PAQUETE según Keepa, o None si no hay dato."""
+    p, _ = keepa_call((asin or '').strip())
+    if not p:
+        return None
+    g = _keepa_num(p.get('packageWeight'))                    # gramos
+    if not g:
+        return None
+    dims = [_keepa_num(p.get(k)) for k in ('packageLength', 'packageWidth', 'packageHeight')]  # mm
+    dims_cm = [round(d / 10, 1) for d in dims] if all(dims) else None
+    return {'weight': round(g / 1000, 3), 'dims': dims_cm}
+
+def datos_paquete(asin, company, title=None):
+    """Peso del paquete: 1) Keepa, 2) MeliOS, 3) estimado con IA.
+    Devuelve (kg, dims_cm | None, origen) o (None, None, '')."""
+    asin = (asin or '').strip()
+    if asin:
+        k = keepa_paquete(asin)
+        if k:
+            return k['weight'], k['dims'], 'Keepa'
+        kg = peso_por_asin(asin, company)
+        if kg is not None:
+            return kg, None, 'MeliOS'
+    kg = estimar_peso_ia(title, asin)
+    if kg is not None:
+        return kg, None, 'estimado con IA'
+    return None, None, ''
 
 # ─── Estimación de peso con IA (Gemini) ─────────────────────────────────────
 # Se usa solo cuando MeliOS no tiene el peso del producto: le pedimos al modelo
@@ -1802,6 +1883,8 @@ def get_items():
             'multi_item': order_counts.get(row['order_id'], 0) > 1,
             'item_type': (row['item_type'] if 'item_type' in row.keys() else 'comercial') or 'comercial',
             'weight': (row['weight'] if 'weight' in row.keys() else None),
+            'dims': ([row['pkg_length'], row['pkg_width'], row['pkg_height']]
+                     if 'pkg_length' in row.keys() and row['pkg_length'] else None),
             'warehouse_at': (row['warehouse_at'] if 'warehouse_at' in row.keys() else None),
         })
 
@@ -2821,7 +2904,7 @@ def tracking_lookup():
 
 @app.route('/api/items/<int:item_id>/weight/auto', methods=['POST'])
 def auto_weight_item(item_id):
-    """Completa el peso de UN ítem: primero MeliOS por ASIN, si no estima con IA."""
+    """Completa peso (y medidas si hay) de UN ítem: Keepa, MeliOS y si no, IA."""
     conn = get_db()
     row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
     if row is None:
@@ -2832,13 +2915,7 @@ def auto_weight_item(item_id):
     asin = (row['asin'] or '').strip()
     titulo = (row['title'] or '').strip()
 
-    kg, origen = None, ''
-    if asin:
-        kg = peso_por_asin(asin, company)
-        origen = 'MeliOS'
-    if kg is None:
-        kg = estimar_peso_ia(titulo, asin)
-        origen = 'estimado con IA'
+    kg, dims, origen = datos_paquete(asin, company, titulo)
     if kg is None:
         conn.close()
         falta_ia = not get_gemini_api_key()
@@ -2847,13 +2924,19 @@ def auto_weight_item(item_id):
                                     if falta_ia else ''),
                         'sin_dato': True}), 404
 
-    conn.execute("UPDATE items SET weight = ? WHERE id = ?", (kg, item_id))
-    # si el dato vino de MeliOS, ya no hace falta tenerlo anotado como sin peso
-    if asin and origen == 'MeliOS':
+    if dims:
+        conn.execute("UPDATE items SET weight = ?, pkg_length = ?, pkg_width = ?, pkg_height = ? WHERE id = ?",
+                     (kg, dims[0], dims[1], dims[2], item_id))
+    else:
+        conn.execute("UPDATE items SET weight = ? WHERE id = ?", (kg, item_id))
+    # si el dato vino de una fuente real, ya no hace falta tenerlo anotado como sin peso
+    if asin and origen in ('Keepa', 'MeliOS'):
         conn.execute("DELETE FROM asin_sin_peso WHERE company = ? AND asin = ?", (company, asin))
     conn.commit()
     conn.close()
-    return jsonify({'message': f'Peso: {kg} kg ({origen})', 'weight': kg, 'origen': origen})
+    medidas = f' · {dims[0]}×{dims[1]}×{dims[2]} cm' if dims else ''
+    return jsonify({'message': f'Peso: {kg} kg{medidas} ({origen})', 'weight': kg,
+                    'dims': dims, 'origen': origen})
 
 @app.route('/api/items/weights/pending')
 def weights_pending():
@@ -2898,23 +2981,29 @@ def fill_weights():
     asins = [r['asin'] for r in filas]
     titulos = {r['asin']: r['title'] for r in filas}
 
-    completados, sin_dato, estimados = 0, 0, 0
+    completados, sin_dato, estimados, de_keepa = 0, 0, 0, 0
     for asin in asins:
-        kg = peso_por_asin(asin, company)
-        if kg is None:
-            # MeliOS no lo tiene: lo estimamos con IA a partir del título
-            kg = estimar_peso_ia(titulos.get(asin), asin)
-            if kg is not None:
-                estimados += 1
+        # Keepa primero, después MeliOS y por último estimado con IA
+        kg, dims, origen = datos_paquete(asin, company, titulos.get(asin))
+        if origen == 'estimado con IA':
+            estimados += 1
+        elif origen == 'Keepa':
+            de_keepa += 1
         if kg is None:
             sin_dato += 1
             conn.execute("INSERT OR REPLACE INTO asin_sin_peso (company, asin) VALUES (?, ?)",
                          (company, asin))
             continue
-        cur = conn.execute(
-            "UPDATE items SET weight = ? WHERE company = ? AND asin = ? "
-            "AND status = 'pending' AND weight IS NULL",
-            (kg, company, asin))
+        if dims:
+            cur = conn.execute(
+                "UPDATE items SET weight = ?, pkg_length = ?, pkg_width = ?, pkg_height = ? "
+                "WHERE company = ? AND asin = ? AND status = 'pending' AND weight IS NULL",
+                (kg, dims[0], dims[1], dims[2], company, asin))
+        else:
+            cur = conn.execute(
+                "UPDATE items SET weight = ? WHERE company = ? AND asin = ? "
+                "AND status = 'pending' AND weight IS NULL",
+                (kg, company, asin))
         completados += cur.rowcount
     conn.commit()
 
@@ -2926,6 +3015,7 @@ def fill_weights():
     conn.close()
     return jsonify({'asins_consultados': len(asins), 'items_completados': completados,
                     'asins_sin_dato': sin_dato, 'asins_estimados': estimados,
+                    'asins_keepa': de_keepa,
                     'ia_configurada': bool(get_gemini_api_key()), 'asins_restantes': restantes})
 
 @app.route('/api/items/<int:item_id>/split', methods=['POST'])
@@ -3120,6 +3210,36 @@ def send_item_to_warehouse(item_id):
                     'tracking_guardado': tracking_guardado or tracking,
                     'reemplazado_por_devolucion': por_devolucion,
                     'sent': payload, 'response': resp})
+
+@app.route('/api/config/keepa', methods=['GET'])
+def get_keepa_config():
+    return jsonify({'configured': bool(get_keepa_api_key()),
+                    'from_env': bool(os.environ.get('KEEPA_API_KEY', '').strip())})
+
+@app.route('/api/config/keepa', methods=['PUT'])
+def set_keepa_config():
+    data = request.get_json() or {}
+    key = str(data.get('api_key', '')).strip()
+    cfg = load_config()
+    if key:
+        cfg['keepa_api_key'] = key
+    else:
+        cfg.pop('keepa_api_key', None)
+    save_config(cfg)
+    return jsonify({'configured': bool(get_keepa_api_key())})
+
+@app.route('/api/config/keepa/test', methods=['POST'])
+def test_keepa():
+    """Prueba la clave con un producto conocido y devuelve los tokens disponibles."""
+    if not get_keepa_api_key():
+        return jsonify({'error': 'Falta cargar la API key de Keepa'}), 400
+    p, info = keepa_call('B09K4C9WGF')
+    if not p:
+        return jsonify({'error': f"Keepa no respondió bien: {info.get('error') or 'sin datos'}"}), 502
+    g = _keepa_num(p.get('packageWeight'))
+    return jsonify({'message': f"Funciona · tokens disponibles: {info.get('tokensLeft')} · "
+                               f"prueba: {round(g/1000, 2) if g else '?'} kg",
+                    'tokensLeft': info.get('tokensLeft')})
 
 @app.route('/api/config/gemini', methods=['GET'])
 def get_gemini_config():

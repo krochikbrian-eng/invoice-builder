@@ -662,6 +662,23 @@
                     <p id="wh-status" class="text-xs text-gray-500 mt-2"></p>
                 </div>
 
+                <!-- Keepa -->
+                <div class="card p-5">
+                    <h3 class="text-sm font-semibold text-gray-300 mb-1">📦 Keepa (peso y medidas)</h3>
+                    <p class="text-xs text-gray-500 mb-3">
+                        Primera fuente para el peso y las medidas del paquete de cada ASIN.
+                        Si Keepa no lo tiene se usa MeliOS, y si tampoco, se estima con IA. Sirve para las dos empresas.
+                    </p>
+                    <div class="flex gap-2 items-center">
+                        <input type="password" id="keepa-key" placeholder="API key de Keepa"
+                               class="field flex-1 px-3 py-2 text-sm"
+                               onkeydown="if(event.key==='Enter')saveKeepaCfg()">
+                        <button onclick="saveKeepaCfg()" class="btn-primary px-4 py-2 rounded-md text-sm font-medium">Guardar</button>
+                        <button onclick="testKeepa()" class="btn-ghost px-4 py-2 rounded-md text-sm font-medium">Probar</button>
+                    </div>
+                    <p id="keepa-status" class="text-xs text-gray-500 mt-2"></p>
+                </div>
+
                 <!-- Estimación de peso con IA -->
                 <div class="card p-5">
                     <h3 class="text-sm font-semibold text-gray-300 mb-1">🤖 Estimar pesos con IA (Gemini)</h3>
@@ -1096,6 +1113,38 @@
         loadWarehouseCfg();
     }
 
+    // ─── Config de Keepa ────────────────────────────────────────────────
+    async function loadKeepaCfg() {
+        try {
+            const d = await (await fetch('/api/config/keepa')).json();
+            const el = document.getElementById('keepa-status');
+            if (!el) return;
+            el.textContent = d.configured
+                ? (d.from_env ? 'API key: configurada en el servidor (variable de entorno) ✓' : 'API key: configurada ✓')
+                : 'API key: sin configurar — se usa MeliOS y la IA';
+            el.style.color = d.configured ? '#a6e3a1' : '#f9e2af';
+        } catch (e) {}
+    }
+    async function saveKeepaCfg() {
+        const input = document.getElementById('keepa-key');
+        const res = await fetch('/api/config/keepa', {
+            method: 'PUT', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ api_key: input.value })
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) { toast(d.error || 'Error al guardar', 'error'); return; }
+        input.value = '';
+        toast(d.configured ? 'API key de Keepa guardada' : 'API key de Keepa borrada', 'success');
+        loadKeepaCfg();
+    }
+    async function testKeepa() {
+        const el = document.getElementById('keepa-status');
+        if (el) { el.textContent = 'Probando…'; el.style.color = '#9399b2'; }
+        const res = await fetch('/api/config/keepa/test', { method: 'POST' });
+        const d = await res.json().catch(() => ({}));
+        if (el) { el.textContent = res.ok ? d.message : (d.error || 'Error'); el.style.color = res.ok ? '#a6e3a1' : '#f38ba8'; }
+    }
+
     // ─── Config de Gemini ───────────────────────────────────────────────
     async function loadGeminiCfg() {
         try {
@@ -1371,10 +1420,10 @@
             const d = await res.json().catch(() => ({}));
             if (res.ok) {
                 const it = allItems.find(i => i.id === itemId);
-                if (it) it.weight = d.weight;
+                if (it) { it.weight = d.weight; if (d.dims) it.dims = d.dims; }
                 const boxEntry = boxItems.get(itemId);
                 if (boxEntry) { boxEntry.item.weight = d.weight; renderBox(); }
-                actualizarFilaPeso(itemId, d.weight);   // sin recargar la lista
+                actualizarFilaPeso(itemId, d.weight, d.dims);   // sin recargar la lista
                 toast(d.message || 'Peso completado', 'success');
                 refreshFillWeightsBtn();
                 return;
@@ -1391,12 +1440,20 @@
         }
     }
 
-    // Escribe el peso en la fila y saca el botón de la balanza, sin re-renderizar todo
-    function actualizarFilaPeso(itemId, kg) {
+    // Medidas del paquete (cm) en una línea corta: 56.8×45.4×34 cm
+    function fmtDims(d) {
+        if (!Array.isArray(d) || d.length !== 3 || !d.every(x => x)) return '';
+        return d.map(x => Number(x)).join('×') + ' cm';
+    }
+
+    // Escribe el peso (y medidas) en la fila y saca el botón de la balanza, sin re-renderizar todo
+    function actualizarFilaPeso(itemId, kg, dims) {
         const card = document.querySelector(`.item-card[data-id="${itemId}"]`);
         if (card) {
             const input = card.querySelector('input[data-weight-input]');
             if (input) input.value = kg != null ? kg : '';
+            const dimsEl = card.querySelector('[data-dims]');
+            if (dimsEl && dims) dimsEl.textContent = fmtDims(dims);
         }
         const b = document.getElementById(`w-btn-${itemId}`);
         if (b && kg != null) b.remove();
@@ -1430,7 +1487,7 @@
         const ok = await confirmDialog({
             icon: '⚖️',
             title: 'Completar pesos',
-            message: `Se va a buscar el peso del bulto de ${info.asins} producto(s) distintos `
+            message: `Se va a buscar el peso y las medidas del paquete (Keepa → MeliOS → IA) de ${info.asins} producto(s) distintos `
                    + `para completar ${info.items} ítem(s) pendientes.\n\n`
                    + `Tarda alrededor de ${Math.ceil(info.asins * 0.6)} segundos. `
                    + `Podés cortarlo cuando quieras: lo que ya se completó queda guardado.`,
@@ -1446,7 +1503,7 @@
         const original = btn ? btn.innerHTML : '';
         fillWeightsCancel = false;
         if (btn) { btn.dataset.running = '1'; btn.title = 'Click para cortar'; }
-        let completados = 0, sinDato = 0, estimados = 0, iaOn = true, primero = true;
+        let completados = 0, sinDato = 0, estimados = 0, deKeepa = 0, iaOn = true, primero = true;
         try {
             while (!fillWeightsCancel) {
                 const res = await fetch('/api/items/weights/fill', {
@@ -1459,6 +1516,7 @@
                 completados += d.items_completados;
                 sinDato += d.asins_sin_dato;
                 estimados += d.asins_estimados || 0;
+                deKeepa += d.asins_keepa || 0;
                 iaOn = d.ia_configurada;
                 if (btn) btn.innerHTML = `⚖️ ${completados} listos · faltan ${d.asins_restantes} ✕`;
                 if (!d.asins_restantes || !d.asins_consultados) break;
@@ -1474,7 +1532,8 @@
             icon: '⚖️',
             title: fillWeightsCancel ? 'Cortado' : 'Pesos completados',
             message: `Se completó el peso de ${completados} ítem(s).`
-                   + (estimados ? `\n\n${estimados} producto(s) no estaban en MeliOS y se estimaron con IA.` : '')
+                   + (deKeepa ? `\n\n${deKeepa} producto(s) con peso y medidas de Keepa.` : '')
+                   + (estimados ? `\n\n${estimados} producto(s) sin dato en Keepa ni MeliOS: se estimaron con IA.` : '')
                    + (sinDato ? `\n\n${sinDato} producto(s) quedaron sin peso.`
                               + (iaOn ? '' : ' Cargá la API key de Gemini en Configuración para estimarlos.') : ''),
             confirmText: 'Entendido', cancelText: ''
@@ -1686,7 +1745,7 @@
         if (name === 'upload') loadLastUpload();
         if (name === 'items') loadItems();
         if (name === 'history') loadHistory();
-        if (name === 'config') { renderPOs(); loadItemTypes(); loadAccountEmails(); loadTrackingCfg(); loadWarehouseCfg(); loadGeminiCfg(); loadInvoiceCounter(); loadEmailConfig(); loadResendCfg(); }
+        if (name === 'config') { renderPOs(); loadItemTypes(); loadAccountEmails(); loadTrackingCfg(); loadWarehouseCfg(); loadKeepaCfg(); loadGeminiCfg(); loadInvoiceCounter(); loadEmailConfig(); loadResendCfg(); }
         localStorage.setItem('lastTab', name);
     }
 
@@ -1947,6 +2006,7 @@
                                        onchange="event.stopPropagation(); changeItemWeight(${item.id}, this.value, this)"
                                        class="field text-xs text-center px-1 py-0.5" style="width:4.5rem;">
                             </p>
+                            <p data-dims class="text-gray-500 tabular-nums whitespace-nowrap" style="font-size:0.62rem;">${fmtDims(item.dims)}</p>
                         </div>
                     </div>
                     <!-- Row 3: Actions -->
