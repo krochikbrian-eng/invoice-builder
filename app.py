@@ -21,7 +21,7 @@ from datetime import datetime, date
 from copy import copy
 from collections import defaultdict
 
-from flask import Flask, render_template, request, jsonify, send_file, make_response
+from flask import Flask, render_template, request, jsonify, send_file, make_response, session, redirect
 import openpyxl
 from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
 from reportlab.lib.pagesizes import letter
@@ -152,6 +152,9 @@ def logo_path(company):
 
 def get_company():
     """Resolve the active company from the request (header, query, or body)."""
+    rol_empresa = ROLE_COMPANY.get(session.get('role')) if request else None
+    if rol_empresa:                       # usuario limitado a una empresa: no se puede elegir otra
+        return rol_empresa
     c = str(request.headers.get('X-Company') or request.args.get('company') or '').strip().lower()
     if c not in VALID_COMPANIES:
         try:
@@ -160,6 +163,7 @@ def get_company():
         except Exception:
             c = ''
     return c if c in VALID_COMPANIES else 'zero'
+
 
 # ─── Config ─────────────────────────────────────────────────────────────────
 DEFAULT_CONFIG = {'accepted_pos': ['9999', '99999']}
@@ -201,7 +205,7 @@ def _migrate_config(cfg):
     if 'companies' not in cfg:
         flat = {k: cfg[k] for k in _COMPANY_KEYS if k in cfg}
         flat.setdefault('accepted_pos', list(DEFAULT_CONFIG['accepted_pos']))
-        globals_kept = {k: cfg[k] for k in ('tracking_api_key', 'warehouse_api_key', 'gemini_api_key', 'gemini_model', 'item_types', 'keepa_api_key') if k in cfg}
+        globals_kept = {k: cfg[k] for k in ('tracking_api_key', 'warehouse_api_key', 'gemini_api_key', 'gemini_model', 'item_types', 'keepa_api_key', 'auth', 'session_secret') if k in cfg}
         cfg = {'companies': {'zero': flat}, **globals_kept}
     cfg.setdefault('companies', {})
     for comp in VALID_COMPANIES:
@@ -1721,11 +1725,195 @@ def is_mobile():
     ua = request.headers.get('User-Agent', '')
     return bool(re.search(r'Mobile|Android|iPhone|iPad|iPod|webOS|BlackBerry|Opera Mini|IEMobile', ua, re.I))
 
+# ─── Acceso con contraseña ──────────────────────────────────────────────────
+# Dos roles: 'admin' ve todo (las dos empresas y la configuración) y 'lime' solo
+# trabaja con Limesquare. Las contraseñas nunca van en el código (el repo es
+# público): se guarda un hash en config.json, que vive en el volumen del servidor.
+from werkzeug.security import generate_password_hash, check_password_hash
+import secrets as _secrets
+import time as _time
+from datetime import timedelta as _timedelta
+
+ROLES = ('admin', 'lime')
+ROLE_COMPANY = {'lime': 'lime'}            # roles atados a una sola empresa
+ROLE_NAMES = {'admin': 'Administrador', 'lime': 'Limesquare'}
+
+def _auth_cfg():
+    return load_config().get('auth') or {}
+
+def auth_configured():
+    a = _auth_cfg()
+    return bool(a.get('admin_hash'))
+
+def _secret_key():
+    """Clave para firmar la cookie de sesión. Se genera una vez y se guarda en el volumen."""
+    env = os.environ.get('SECRET_KEY', '').strip()
+    if env:
+        return env
+    cfg = load_config()
+    k = cfg.get('session_secret')
+    if not k:
+        k = _secrets.token_hex(32)
+        cfg['session_secret'] = k
+        save_config(cfg)
+    return k
+
+app.secret_key = _secret_key()
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Lax',
+    SESSION_COOKIE_SECURE=os.environ.get('RAILWAY_ENVIRONMENT') is not None,
+    PERMANENT_SESSION_LIFETIME=_timedelta(days=30),
+)
+
+# Freno a la fuerza bruta: 8 intentos fallidos por IP -> 10 minutos de bloqueo
+_LOGIN_FAILS = {}
+def _client_ip():
+    return (request.headers.get('X-Forwarded-For', '').split(',')[0].strip()
+            or request.remote_addr or '?')
+
+def _login_bloqueado(ip):
+    n, hasta = _LOGIN_FAILS.get(ip, (0, 0))
+    return hasta > _time.time()
+
+def _login_fallo(ip):
+    n, hasta = _LOGIN_FAILS.get(ip, (0, 0))
+    n += 1
+    _LOGIN_FAILS[ip] = (0, _time.time() + 600) if n >= 8 else (n, 0)
+
+def rol_por_password(pw):
+    a = _auth_cfg()
+    for rol in ROLES:
+        h = a.get(f'{rol}_hash')
+        if h and check_password_hash(h, pw or ''):
+            return rol
+    return None
+
+# Rutas que se pueden usar sin haber entrado
+_PUBLIC_PATHS = ('/login', '/api/auth/login', '/api/auth/setup', '/api/auth/me')
+_PUBLIC_PREFIXES = ('/static/',)
+
+# Configuración que solo puede tocar el administrador
+def _solo_admin(path, method):
+    if path.startswith('/api/maintenance/'):
+        return True
+    if path.startswith('/api/config/') and method in ('POST', 'PUT', 'PATCH', 'DELETE'):
+        return True
+    return False
+
+def _empresa_de(tabla, id_):
+    conn = get_db()
+    r = conn.execute(f"SELECT company FROM {tabla} WHERE id = ?", (id_,)).fetchone()
+    conn.close()
+    return (r['company'] if r else None)
+
+@app.before_request
+def _requiere_login():
+    path = request.path
+    if path in _PUBLIC_PATHS or path.startswith(_PUBLIC_PREFIXES) or path in ('/favicon.ico', '/sw.js'):
+        return None
+    if not auth_configured():
+        return None                      # todavía sin contraseñas: no se bloquea nada
+    rol = session.get('role')
+    if rol not in ROLES:
+        if path.startswith('/api/'):
+            return jsonify({'error': 'Tenés que iniciar sesión', 'login': True}), 401
+        return redirect('/login')
+
+    empresa = ROLE_COMPANY.get(rol)
+    if not empresa:
+        return None                      # admin: sin restricciones
+
+    if _solo_admin(path, request.method):
+        return jsonify({'error': 'Solo el administrador puede cambiar la configuración'}), 403
+
+    # Un usuario de una sola empresa no puede tocar ítems ni invoices de la otra
+    m = re.match(r'^/api/items/(\d+)(/|$)', path)
+    if m and _empresa_de('items', int(m.group(1))) not in (None, empresa):
+        return jsonify({'error': 'Ese ítem no es de tu empresa'}), 403
+    m = re.match(r'^/api/invoices/(\d+)(/|$)', path)
+    if m and _empresa_de('invoices', int(m.group(1))) not in (None, empresa):
+        return jsonify({'error': 'Ese invoice no es de tu empresa'}), 403
+    if request.method == 'POST' and (path in ('/api/generate', '/api/generate-remito')
+                                     or re.match(r'^/api/invoices/\d+/add-items$', path)):
+        ids = (request.get_json(silent=True) or {}).get('items') or []
+        try:
+            ids = [int(x) for x in ids]
+        except (TypeError, ValueError):
+            ids = []
+        if ids:
+            conn = get_db()
+            ph = ','.join('?' * len(ids))
+            ajenos = conn.execute(f"SELECT COUNT(*) c FROM items WHERE id IN ({ph}) AND company != ?",
+                                  ids + [empresa]).fetchone()['c']
+            conn.close()
+            if ajenos:
+                return jsonify({'error': 'Hay ítems que no son de tu empresa'}), 403
+    return None
+
+@app.route('/login')
+def login_page():
+    if not auth_configured() or session.get('role') in ROLES:
+        return redirect('/')
+    return render_template('login.html')
+
+@app.route('/api/auth/login', methods=['POST'])
+def auth_login():
+    ip = _client_ip()
+    if _login_bloqueado(ip):
+        return jsonify({'error': 'Demasiados intentos. Probá de nuevo en unos minutos.'}), 429
+    pw = str((request.get_json(silent=True) or {}).get('password', ''))
+    rol = rol_por_password(pw)
+    if not rol:
+        _login_fallo(ip)
+        return jsonify({'error': 'Contraseña incorrecta'}), 401
+    _LOGIN_FAILS.pop(ip, None)
+    session.clear()
+    session.permanent = True
+    session['role'] = rol
+    return jsonify({'ok': True, 'role': rol, 'company': ROLE_COMPANY.get(rol)})
+
+@app.route('/api/auth/logout', methods=['POST'])
+def auth_logout():
+    session.clear()
+    return jsonify({'ok': True})
+
+@app.route('/api/auth/me')
+def auth_me():
+    rol = session.get('role')
+    return jsonify({'configured': auth_configured(), 'role': rol if rol in ROLES else None,
+                    'company': ROLE_COMPANY.get(rol)})
+
+@app.route('/api/auth/setup', methods=['POST'])
+def auth_setup():
+    """Carga las contraseñas. Sin contraseñas todavía: abierto (primer arranque).
+    Después, solo el administrador logueado puede cambiarlas."""
+    if auth_configured() and session.get('role') != 'admin':
+        return jsonify({'error': 'Solo el administrador puede cambiar las contraseñas'}), 403
+    data = request.get_json(silent=True) or {}
+    cfg = load_config()
+    a = cfg.get('auth') or {}
+    cambios = []
+    for rol in ROLES:
+        pw = str(data.get(rol, '') or '')
+        if pw:
+            if len(pw) < 6:
+                return jsonify({'error': f'La contraseña de {ROLE_NAMES[rol]} es muy corta'}), 400
+            a[f'{rol}_hash'] = generate_password_hash(pw)
+            cambios.append(rol)
+    if not a.get('admin_hash'):
+        return jsonify({'error': 'Falta la contraseña del administrador'}), 400
+    cfg['auth'] = a
+    save_config(cfg)
+    return jsonify({'ok': True, 'actualizados': cambios})
+
 @app.route('/')
 def index():
     if is_mobile():
-        return render_template('mobile.html', item_types=get_item_types())
-    return render_template('index.html', item_types=get_item_types())
+        return render_template('mobile.html', item_types=get_item_types(),
+                               role=session.get('role'), role_company=ROLE_COMPANY.get(session.get('role')))
+    return render_template('index.html', item_types=get_item_types(),
+                           role=session.get('role'), role_company=ROLE_COMPANY.get(session.get('role')))
 
 @app.route('/api/upload', methods=['POST'])
 def upload_csv():

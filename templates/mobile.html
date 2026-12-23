@@ -341,10 +341,11 @@
         <h1 class="text-base font-bold leading-tight" onclick="showTab('items')" style="cursor:pointer;">⚡ Gestión de Envíos</h1>
         <p class="text-xs" style="color:#585b70;" id="company-name">Zero International</p>
     </div>
-    <div class="m-company-switch">
+    <div class="m-company-switch" {% if role_company %}style="display:none;"{% endif %}>
         <button class="m-company-btn" data-company="zero" onclick="setCompany('zero')">Zero</button>
         <button class="m-company-btn" data-company="lime" onclick="setCompany('lime')">Lime</button>
     </div>
+    {% if role %}<button onclick="logout()" title="Cerrar sesión" style="background:none;border:none;color:#6c7086;font-size:1.2rem;padding:6px 8px;cursor:pointer;">⎋</button>{% endif %}
 </header>
 
 <!-- Main content -->
@@ -562,10 +563,10 @@
             <span class="icon">📋</span>
             <span>Historial</span>
         </button>
-        <button class="tab-btn-nav" data-tab="config" onclick="showTab('config')">
+        {% if not role_company %}<button class="tab-btn-nav" data-tab="config" onclick="showTab('config')">
             <span class="icon">⚙️</span>
             <span>Config</span>
-        </button>
+        </button>{% endif %}
     </div>
 </nav>
 
@@ -591,9 +592,17 @@ function fillTypeSelects() {
     });
 }
 // ─── Company (scopes all API data) ──────────────────────────────────────────
+// ─── Sesión: rol del usuario (lo manda el servidor) ─────────────────
+var APP_ROLE = {{ role | tojson }};
+var ROLE_COMPANY = {{ role_company | tojson }};   // empresa fija si el usuario está limitado a una
+async function logout() {
+    try { await fetch('/api/auth/logout', { method: 'POST' }); } catch (e) {}
+    location.href = '/login';
+}
 const COMPANY_NAMES = { zero: 'Zero International', lime: 'Limesquare' };
 let activeCompany = localStorage.getItem('activeCompany') || 'zero';
 if (!COMPANY_NAMES[activeCompany]) activeCompany = 'zero';
+if (ROLE_COMPANY) { activeCompany = ROLE_COMPANY; try { localStorage.setItem('activeCompany', activeCompany); } catch (e) {} }
 const _origFetch = window.fetch.bind(window);
 window.fetch = (url, opts = {}) => {
     try {
@@ -601,7 +610,10 @@ window.fetch = (url, opts = {}) => {
             opts = { ...opts, headers: { ...(opts.headers || {}), 'X-Company': activeCompany } };
         }
     } catch (e) {}
-    return _origFetch(url, opts);
+    return _origFetch(url, opts).then(res => {
+        if (res.status === 401 && typeof url === 'string' && url.startsWith('/api/')) location.href = '/login';
+        return res;
+    });
 };
 
 function applyCompanyUI() {
@@ -2212,7 +2224,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         const data = await res.json();
         if (data.pos) localStorage.setItem('acceptedPOs', JSON.stringify(data.pos));
     } catch(e) {}
-    const lastTab = localStorage.getItem('lastTab') || 'items';
+    let lastTab = localStorage.getItem('lastTab') || 'items';
+    if (ROLE_COMPANY && lastTab === 'config') lastTab = 'items';
     showTab(lastTab);
 });
 
