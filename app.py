@@ -212,20 +212,41 @@ def _migrate_config(cfg):
         cfg['companies'].setdefault(comp, {'accepted_pos': list(DEFAULT_CONFIG['accepted_pos'])})
     return cfg
 
-def load_config():
-    if os.path.exists(CONFIG_PATH):
+import threading as _threading
+_CFG_LOCK = _threading.RLock()
+
+def _read_json_file(path, intentos=3):
+    """Lee un JSON. Si existe pero no se puede leer, reintenta y después falla
+    (nunca devuelve {} en silencio: eso borraría la configuración al guardar)."""
+    if not os.path.exists(path):
+        return {}
+    import time as _t
+    for i in range(intentos):
         try:
-            with open(CONFIG_PATH) as f:
-                cfg = _json.load(f)
+            with open(path) as f:
+                data = _json.load(f)
+            return data if isinstance(data, dict) else {}
         except Exception:
-            cfg = {}
-    else:
-        cfg = {}
-    return _migrate_config(cfg)
+            if i == intentos - 1:
+                raise RuntimeError(f'No se pudo leer {os.path.basename(path)}')
+            _t.sleep(0.05)
+
+def _write_json_file(path, data):
+    """Escritura atómica: a un temporal y después os.replace (nunca queda a medias)."""
+    tmp = f'{path}.{os.getpid()}.{_threading.get_ident()}.tmp'
+    with open(tmp, 'w') as f:
+        _json.dump(data, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+def load_config():
+    with _CFG_LOCK:
+        return _migrate_config(_read_json_file(CONFIG_PATH))
 
 def save_config(cfg):
-    with open(CONFIG_PATH, 'w') as f:
-        _json.dump(cfg, f, indent=2)
+    with _CFG_LOCK:
+        _write_json_file(CONFIG_PATH, cfg)
 
 def company_cfg(company=None):
     """Return the config sub-dict for a company (defaults to active company)."""
@@ -1738,48 +1759,84 @@ ROLES = ('admin', 'lime')
 ROLE_COMPANY = {'lime': 'lime'}            # roles atados a una sola empresa
 ROLE_NAMES = {'admin': 'Administrador', 'lime': 'Limesquare'}
 
+AUTH_PATH = os.path.join(DATA_DIR, 'auth.json')
+_AUTH_LOCK = _threading.RLock()
+
 def _auth_cfg():
-    return load_config().get('auth') or {}
+    """Hashes de las contraseñas y clave de sesión. Archivo aparte de config.json para
+    que ninguna escritura de configuración pueda borrarlos."""
+    with _AUTH_LOCK:
+        a = _read_json_file(AUTH_PATH)
+        if not a:
+            # migración: versiones anteriores lo guardaban dentro de config.json
+            viejo = load_config()
+            if viejo.get('auth') or viejo.get('session_secret'):
+                a = dict(viejo.get('auth') or {})
+                if viejo.get('session_secret'):
+                    a['session_secret'] = viejo['session_secret']
+                _write_json_file(AUTH_PATH, a)
+        return a
+
+def _save_auth(a):
+    with _AUTH_LOCK:
+        _write_json_file(AUTH_PATH, a)
 
 def auth_configured():
-    a = _auth_cfg()
-    return bool(a.get('admin_hash'))
+    return bool(_auth_cfg().get('admin_hash'))
 
 def _secret_key():
     """Clave para firmar la cookie de sesión. Se genera una vez y se guarda en el volumen."""
     env = os.environ.get('SECRET_KEY', '').strip()
     if env:
         return env
-    cfg = load_config()
-    k = cfg.get('session_secret')
-    if not k:
-        k = _secrets.token_hex(32)
-        cfg['session_secret'] = k
-        save_config(cfg)
+    with _AUTH_LOCK:
+        a = _auth_cfg()
+        k = a.get('session_secret')
+        if not k:
+            k = _secrets.token_hex(32)
+            a['session_secret'] = k
+            _save_auth(a)
     return k
 
 app.secret_key = _secret_key()
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE='Lax',
-    SESSION_COOKIE_SECURE=os.environ.get('RAILWAY_ENVIRONMENT') is not None,
+    # En producción siempre Secure (Railway es HTTPS). Solo se apaga a mano para pruebas locales.
+    SESSION_COOKIE_SECURE=os.environ.get('INSECURE_COOKIES') != '1',
     PERMANENT_SESSION_LIFETIME=_timedelta(days=30),
 )
 
-# Freno a la fuerza bruta: 8 intentos fallidos por IP -> 10 minutos de bloqueo
+def _huella(rol):
+    """Parte del hash actual de la contraseña: si se cambia, las sesiones viejas dejan de valer."""
+    return (_auth_cfg().get(f'{rol}_hash') or '')[-16:]
+
+# Freno a la fuerza bruta: 8 intentos fallidos por IP -> 10 minutos de bloqueo,
+# y además un tope global de 40 fallos cada 10 minutos (por si rotan IPs).
 _LOGIN_FAILS = {}
+_GLOBAL_FAILS = []
 def _client_ip():
-    return (request.headers.get('X-Forwarded-For', '').split(',')[0].strip()
-            or request.remote_addr or '?')
+    # Railway pone la IP real en X-Real-IP; X-Forwarded-For lo puede inventar el cliente
+    return (request.headers.get('X-Real-IP', '').strip() or request.remote_addr or '?')
 
 def _login_bloqueado(ip):
+    ahora = _time.time()
+    while _GLOBAL_FAILS and _GLOBAL_FAILS[0] < ahora - 600:
+        _GLOBAL_FAILS.pop(0)
+    if len(_GLOBAL_FAILS) >= 40:
+        return True
     n, hasta = _LOGIN_FAILS.get(ip, (0, 0))
-    return hasta > _time.time()
+    return hasta > ahora
 
 def _login_fallo(ip):
+    ahora = _time.time()
+    _GLOBAL_FAILS.append(ahora)
+    if len(_LOGIN_FAILS) > 2000:                       # limpieza
+        for k in [k for k, (n, h) in _LOGIN_FAILS.items() if h < ahora][:1000]:
+            _LOGIN_FAILS.pop(k, None)
     n, hasta = _LOGIN_FAILS.get(ip, (0, 0))
     n += 1
-    _LOGIN_FAILS[ip] = (0, _time.time() + 600) if n >= 8 else (n, 0)
+    _LOGIN_FAILS[ip] = (0, ahora + 600) if n >= 8 else (n, 0)
 
 def rol_por_password(pw):
     a = _auth_cfg()
@@ -1790,7 +1847,7 @@ def rol_por_password(pw):
     return None
 
 # Rutas que se pueden usar sin haber entrado
-_PUBLIC_PATHS = ('/login', '/api/auth/login', '/api/auth/setup', '/api/auth/me')
+_PUBLIC_PATHS = ('/login', '/healthz', '/api/auth/login', '/api/auth/setup', '/api/auth/me')
 _PUBLIC_PREFIXES = ('/static/',)
 
 # Configuración que solo puede tocar el administrador
@@ -1815,7 +1872,8 @@ def _requiere_login():
     if not auth_configured():
         return None                      # todavía sin contraseñas: no se bloquea nada
     rol = session.get('role')
-    if rol not in ROLES:
+    if rol not in ROLES or session.get('v') != _huella(rol):   # sin sesión, o cambió la contraseña
+        session.clear()
         if path.startswith('/api/'):
             return jsonify({'error': 'Tenés que iniciar sesión', 'login': True}), 401
         return redirect('/login')
@@ -1831,9 +1889,12 @@ def _requiere_login():
     m = re.match(r'^/api/items/(\d+)(/|$)', path)
     if m and _empresa_de('items', int(m.group(1))) not in (None, empresa):
         return jsonify({'error': 'Ese ítem no es de tu empresa'}), 403
-    m = re.match(r'^/api/invoices/(\d+)(/|$)', path)
+    m = re.match(r'^/api/(?:invoices|remitos)/(\d+)(/|$)', path)
     if m and _empresa_de('invoices', int(m.group(1))) not in (None, empresa):
         return jsonify({'error': 'Ese invoice no es de tu empresa'}), 403
+    # Cualquier otra ruta con un id numérico que no conozcamos: cerrada por defecto
+    if re.match(r'^/api/(?!items/|invoices/|remitos/)[^/]+/\d+(/|$)', path):
+        return jsonify({'error': 'No permitido'}), 403
     if request.method == 'POST' and (path in ('/api/generate', '/api/generate-remito')
                                      or re.match(r'^/api/invoices/\d+/add-items$', path)):
         ids = (request.get_json(silent=True) or {}).get('items') or []
@@ -1871,6 +1932,7 @@ def auth_login():
     session.clear()
     session.permanent = True
     session['role'] = rol
+    session['v'] = _huella(rol)
     return jsonify({'ok': True, 'role': rol, 'company': ROLE_COMPANY.get(rol)})
 
 @app.route('/api/auth/logout', methods=['POST'])
@@ -1891,21 +1953,26 @@ def auth_setup():
     if auth_configured() and session.get('role') != 'admin':
         return jsonify({'error': 'Solo el administrador puede cambiar las contraseñas'}), 403
     data = request.get_json(silent=True) or {}
-    cfg = load_config()
-    a = cfg.get('auth') or {}
-    cambios = []
-    for rol in ROLES:
-        pw = str(data.get(rol, '') or '')
-        if pw:
-            if len(pw) < 6:
-                return jsonify({'error': f'La contraseña de {ROLE_NAMES[rol]} es muy corta'}), 400
-            a[f'{rol}_hash'] = generate_password_hash(pw)
-            cambios.append(rol)
-    if not a.get('admin_hash'):
-        return jsonify({'error': 'Falta la contraseña del administrador'}), 400
-    cfg['auth'] = a
-    save_config(cfg)
+    with _AUTH_LOCK:
+        a = _auth_cfg()
+        cambios = []
+        for rol in ROLES:
+            pw = str(data.get(rol, '') or '')
+            if pw:
+                if len(pw) < 8:
+                    return jsonify({'error': f'La contraseña de {ROLE_NAMES[rol]} es muy corta'}), 400
+                a[f'{rol}_hash'] = generate_password_hash(pw)
+                cambios.append(rol)
+        if not a.get('admin_hash'):
+            return jsonify({'error': 'Falta la contraseña del administrador'}), 400
+        _save_auth(a)
+    if session.get('role') == 'admin':           # el admin que las cambió sigue adentro
+        session['v'] = _huella('admin')
     return jsonify({'ok': True, 'actualizados': cambios})
+
+@app.route('/healthz')
+def healthz():
+    return jsonify({'ok': True})
 
 @app.route('/')
 def index():
@@ -3553,8 +3620,12 @@ def get_po_config():
 def list_item_types():
     """Tipos de ítem configurados, con cuántos ítems usan cada uno."""
     conn = get_db()
-    usos = {r['item_type']: r['c'] for r in conn.execute(
-        "SELECT item_type, COUNT(*) c FROM items GROUP BY item_type").fetchall()}
+    emp = ROLE_COMPANY.get(session.get('role'))
+    if emp:
+        filas = conn.execute("SELECT item_type, COUNT(*) c FROM items WHERE company = ? GROUP BY item_type", (emp,))
+    else:
+        filas = conn.execute("SELECT item_type, COUNT(*) c FROM items GROUP BY item_type")
+    usos = {r['item_type']: r['c'] for r in filas.fetchall()}
     conn.close()
     tipos = get_item_types()
     for t in tipos:
