@@ -1557,6 +1557,34 @@ def generate_pdf(invoice_number, invoice_date, items, company='zero'):
 
 # ─── Remito PDF Generation ──────────────────────────────────────────────────
 
+def _peso_linea(item):
+    """Peso de la línea del remito: total de la fila y, si hay varias unidades, el c/u."""
+    w = item.get('weight')
+    if w in (None, ''):
+        return '—'
+    try:
+        w = float(w); q = int(item.get('qty') or 1)
+    except (TypeError, ValueError):
+        return '—'
+    tot = f'{w * q:,.2f} kg'.replace('.00 kg', ' kg')
+    return tot if q <= 1 else f'{tot}<br/><font size="7" color="#555555">{w:g} c/u</font>'
+
+def _peso_total_remito(items):
+    total, faltan = 0.0, 0
+    for it in items:
+        try:
+            total += float(it['weight']) * int(it.get('qty') or 1)
+        except (TypeError, ValueError, KeyError):
+            faltan += 1
+    return total, faltan
+
+def _pie_peso(items, estilo):
+    total, faltan = _peso_total_remito(items)
+    txt = f'<b>Peso total:</b> {total:,.2f} kg'
+    if faltan:
+        txt += f'  <font size="8" color="#777777">({faltan} ítem(s) sin peso cargado)</font>'
+    return Paragraph(txt, estilo)
+
 def generate_remito_pdf(invoice_number, invoice_date, items):
     """Generate a simple remito PDF — austere, no logo, Helvetica."""
     items = merge_invoice_rows(items)
@@ -1602,9 +1630,12 @@ def generate_remito_pdf(invoice_number, invoice_date, items):
     item_style = ParagraphStyle('RI', fontName='Helvetica', fontSize=9, leading=11, alignment=1)
     item_left = ParagraphStyle('RIL', fontName='Helvetica', fontSize=9, leading=11)
 
+    asin_style = ParagraphStyle('RA', fontName='Courier', fontSize=8, leading=10, alignment=1)
     table_data = [
         [Paragraph('Qty', header_style),
+         Paragraph('ASIN', header_style),
          Paragraph('Descripción', header_style),
+         Paragraph('Peso', header_style),
          Paragraph('Precio', header_style),
          Paragraph('Total', header_style)],
     ]
@@ -1616,12 +1647,15 @@ def generate_remito_pdf(invoice_number, invoice_date, items):
         title_text = item['title'][:100] + ('...' if len(item['title']) > 100 else '')
         table_data.append([
             Paragraph(str(item['qty']), item_style),
+            Paragraph(item.get('asin') or '—', asin_style),
             Paragraph(title_text, item_left),
+            Paragraph(_peso_linea(item), item_style),
             Paragraph(f"${item['price']:,.2f}", item_style),
             Paragraph(f"${amount:,.2f}", item_style),
         ])
 
-    col_widths = [0.5*inch, PAGE_W - 0.5*inch - 1.0*inch - 1.0*inch, 1.0*inch, 1.0*inch]
+    col_widths = [0.45*inch, 1.05*inch, PAGE_W - 0.45*inch - 1.05*inch - 0.85*inch - 0.85*inch - 0.85*inch,
+                  0.85*inch, 0.85*inch, 0.85*inch]
     items_table = Table(table_data, colWidths=col_widths, repeatRows=1)
     items_table.setStyle(TableStyle([
         # Header
@@ -1652,7 +1686,9 @@ def generate_remito_pdf(invoice_number, invoice_date, items):
         ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
     ]))
     elements.append(totals_table)
-    elements.append(Spacer(1, 30))
+    elements.append(Spacer(1, 6))
+    elements.append(_pie_peso(items, norm10))
+    elements.append(Spacer(1, 24))
 
     # Firma
     elements.append(Paragraph('___________________________', norm10))
@@ -1706,19 +1742,24 @@ def generate_remito_pdf_no_prices(invoice_number, invoice_date, items):
     item_style = ParagraphStyle('RI', fontName='Helvetica', fontSize=9, leading=11, alignment=1)
     item_left = ParagraphStyle('RIL', fontName='Helvetica', fontSize=9, leading=11)
 
+    asin_style = ParagraphStyle('RA', fontName='Courier', fontSize=8, leading=10, alignment=1)
     table_data = [
         [Paragraph('Qty', header_style),
-         Paragraph('Descripción', header_style)],
+         Paragraph('ASIN', header_style),
+         Paragraph('Descripción', header_style),
+         Paragraph('Peso', header_style)],
     ]
 
     for item in items:
         title_text = item['title'][:100] + ('...' if len(item['title']) > 100 else '')
         table_data.append([
             Paragraph(str(item['qty']), item_style),
+            Paragraph(item.get('asin') or '—', asin_style),
             Paragraph(title_text, item_left),
+            Paragraph(_peso_linea(item), item_style),
         ])
 
-    col_widths = [0.5*inch, PAGE_W - 0.5*inch]
+    col_widths = [0.45*inch, 1.05*inch, PAGE_W - 0.45*inch - 1.05*inch - 0.95*inch, 0.95*inch]
     items_table = Table(table_data, colWidths=col_widths, repeatRows=1)
     items_table.setStyle(TableStyle([
         ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
@@ -1730,7 +1771,9 @@ def generate_remito_pdf_no_prices(invoice_number, invoice_date, items):
         ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
     ]))
     elements.append(items_table)
-    elements.append(Spacer(1, 30))
+    elements.append(Spacer(1, 8))
+    elements.append(_pie_peso(items, norm10))
+    elements.append(Spacer(1, 24))
 
     # Firma
     elements.append(Paragraph('___________________________', norm10))
@@ -2249,6 +2292,8 @@ def generate_invoice():
             'qty': qty,
             'order_id': row['order_id'],
             'tracking': row['tracking'] if 'tracking' in row.keys() else '',
+            'asin': (row['asin'] or '') if 'asin' in row.keys() else '',
+            'weight': row['weight'] if 'weight' in row.keys() else None,
         })
         order_ids.add(row['order_id'])
 
@@ -2407,6 +2452,8 @@ def generate_remito():
             'qty': qty,
             'order_id': row['order_id'],
             'tracking': row['tracking'] if 'tracking' in row.keys() else '',
+            'asin': (row['asin'] or '') if 'asin' in row.keys() else '',
+            'weight': row['weight'] if 'weight' in row.keys() else None,
         })
         order_ids.add(row['order_id'])
 
@@ -2533,7 +2580,7 @@ def download_remito(invoice_id):
     rows = conn.execute("SELECT * FROM items WHERE invoice_id = ?", (invoice_id,)).fetchall()
     conn.close()
 
-    items = [{'title': r['title'], 'price': r['price'], 'qty': r['qty'], 'order_id': r['order_id'], 'tracking': r['tracking'] if 'tracking' in r.keys() else ''} for r in rows]
+    items = [{'title': r['title'], 'price': r['price'], 'qty': r['qty'], 'order_id': r['order_id'], 'tracking': r['tracking'] if 'tracking' in r.keys() else '', 'asin': (r['asin'] or '') if 'asin' in r.keys() else '', 'weight': r['weight'] if 'weight' in r.keys() else None} for r in rows]
     _apply_invoice_discount(inv, items)
     invoice_date = datetime.strptime(inv['date'], '%Y-%m-%d').date()
 
@@ -2623,7 +2670,7 @@ def download_invoice(invoice_id):
     rows = conn.execute("SELECT * FROM items WHERE invoice_id = ?", (invoice_id,)).fetchall()
     conn.close()
 
-    items = [{'title': r['title'], 'price': r['price'], 'qty': r['qty'], 'order_id': r['order_id'], 'tracking': r['tracking'] if 'tracking' in r.keys() else ''} for r in rows]
+    items = [{'title': r['title'], 'price': r['price'], 'qty': r['qty'], 'order_id': r['order_id'], 'tracking': r['tracking'] if 'tracking' in r.keys() else '', 'asin': (r['asin'] or '') if 'asin' in r.keys() else '', 'weight': r['weight'] if 'weight' in r.keys() else None} for r in rows]
     _apply_invoice_discount(inv, items)
 
     invoice_date = datetime.strptime(inv['date'], '%Y-%m-%d').date()
@@ -2718,6 +2765,8 @@ def add_items_to_invoice(invoice_id):
             'qty': qty,
             'order_id': row['order_id'] or '',
             'tracking': (row['tracking'] if 'tracking' in row.keys() else '') or '',
+            'asin': (row['asin'] or '') if 'asin' in row.keys() else '',
+            'weight': row['weight'] if 'weight' in row.keys() else None,
         }
 
     all_items = [row_to_item(r, apply_discount=False) for r in existing_rows] + \
