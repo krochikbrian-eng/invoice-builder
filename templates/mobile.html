@@ -413,7 +413,14 @@
     <!-- ── History Tab ── -->
     <section id="tab-history" class="tab-content">
         <div class="pt-4">
-            <h2 class="text-base font-bold mb-4">📋 Historial</h2>
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:16px;">
+                <h2 class="text-base font-bold">📋 Historial</h2>
+                <select id="history-type" class="field" onchange="loadHistory()" style="font-size:0.8rem; padding:6px 8px;">
+                    <option value="all">Todos</option>
+                    <option value="invoice">📄 Invoice</option>
+                    <option value="remito">⭐ Especial</option>
+                </select>
+            </div>
             <div id="history-list">
                 <div class="empty-state">
                     <div class="icon">📋</div>
@@ -2006,13 +2013,14 @@ async function generateRemito() {
 async function loadHistory() {
     try {
         const res = await fetch('/api/invoices');
-        const invoices = await res.json();
+        const tipo = document.getElementById('history-type')?.value || 'all';
+        const invoices = (await res.json()).filter(inv => tipo === 'all' || (inv.type || 'invoice') === tipo);
         const list = document.getElementById('history-list');
 
         if (invoices.length === 0) {
             list.innerHTML = `<div class="empty-state">
                 <div class="icon">📋</div>
-                <p>No hay invoices generados</p>
+                <p>${tipo === 'all' ? 'No hay invoices generados' : 'Sin documentos de este tipo'}</p>
                 <p class="text-xs mt-1" style="color:#45475a;">Generá uno desde la caja 🛒</p>
             </div>`;
             return;

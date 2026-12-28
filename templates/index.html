@@ -561,6 +561,12 @@
                 <h2 class="text-xl font-semibold">📋 Historial de Invoices</h2>
                 <div class="flex items-center gap-3">
                     <span id="history-stats" class="text-xs text-gray-500"></span>
+                    <select id="history-type" class="field px-3 py-1.5 text-sm cursor-pointer" onchange="renderHistory()"
+                            title="Filtrar por tipo de documento">
+                        <option value="all">Todos</option>
+                        <option value="invoice">📄 Invoice (común)</option>
+                        <option value="remito">⭐ Especial</option>
+                    </select>
                     <div class="field flex items-center gap-2 px-3 py-1.5">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" class="text-gray-500"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
                         <input type="text" id="history-search" placeholder="Buscar por # o ítem..."
@@ -2778,26 +2784,32 @@
         const search = (document.getElementById('history-search')?.value || '').toLowerCase();
         const statsEl = document.getElementById('history-stats');
 
+        const tipo = document.getElementById('history-type')?.value || 'all';
         let invoices = allInvoices;
+        if (tipo !== 'all') {
+            invoices = invoices.filter(inv => (inv.type || 'invoice') === tipo);
+        }
         if (search) {
-            invoices = allInvoices.filter(inv =>
+            invoices = invoices.filter(inv =>
                 String(inv.invoice_number).includes(search) ||
                 (inv.items || []).some(i => i.title.toLowerCase().includes(search))
             );
         }
+        const filtrando = !!search || tipo !== 'all';
 
         if (statsEl) {
-            const totalAll = allInvoices.reduce((a, inv) => a + (inv.total || 0), 0);
-            statsEl.textContent = allInvoices.length
-                ? `${allInvoices.length} documento${allInvoices.length !== 1 ? 's' : ''} · ${fmtMoney(totalAll)} total`
+            // los números reflejan lo que se ve con el filtro aplicado
+            const totalVis = invoices.reduce((a, inv) => a + (inv.total || 0), 0);
+            statsEl.textContent = invoices.length
+                ? `${invoices.length} documento${invoices.length !== 1 ? 's' : ''} · ${fmtMoney(totalVis)} total`
                 : '';
         }
 
         if (invoices.length === 0) {
             list.innerHTML = `<div class="text-center py-12">
                 <div class="text-5xl mb-3 opacity-50">📋</div>
-                <p class="text-gray-500">${search ? 'Sin resultados para esta búsqueda' : 'No hay invoices generados aún'}</p>
-                <p class="text-gray-600 text-sm mt-1">${search ? 'Probá con otro término' : 'Generá uno desde la pestaña de Ítems'}</p>
+                <p class="text-gray-500">${filtrando ? 'Sin resultados para este filtro' : 'No hay invoices generados aún'}</p>
+                <p class="text-gray-600 text-sm mt-1">${filtrando ? 'Probá con otro filtro o término' : 'Generá uno desde la pestaña de Ítems'}</p>
             </div>`;
             return;
         }
