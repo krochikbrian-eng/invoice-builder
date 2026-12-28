@@ -2835,6 +2835,7 @@
                     </div>
                     <div class="flex gap-2 flex-wrap">
                         <button onclick="downloadDoc(${inv.id}, '${inv.type || 'invoice'}')" class="btn-hist px-3 py-1.5 rounded-lg text-sm" style="background:#7f9ed4;">⬇ Descargar</button>
+                        <button onclick="downloadRemito(${inv.id}, ${inv.invoice_number}, this)" class="btn-hist px-3 py-1.5 rounded-lg text-sm" style="background:#9aa6c4;" title="Remito con precios sin descuento y pesos">📦 Descargar remito</button>
                         <button onclick="openAddItemsModal(${inv.id}, '${inv.type || 'invoice'}', ${inv.invoice_number})" class="btn-hist px-3 py-1.5 rounded-lg text-sm" style="background:#8b93ad;">➕ Agregar Ítem</button>
                         ${!inv.all_sent ? `<button onclick="markSent(${inv.id})" class="btn-hist px-3 py-1.5 rounded-lg text-sm" style="background:#86b191;">✓ Marcar Enviado</button>` : ''}
                         <button onclick="unmakeInvoice(${inv.id}, ${inv.invoice_number}, '${inv.type || 'invoice'}')" class="btn-hist px-3 py-1.5 rounded-lg text-sm" style="background:#c4909b;" title="Cancela el envío y devuelve todos los ítems a Pendiente">🧩 Desarmar</button>
@@ -2879,6 +2880,33 @@
             }
         } catch (err) {
             toast('Error de descarga', 'error');
+        }
+    }
+
+    // Remito del envío: precios sin descuento y con pesos (completa los que falten)
+    async function downloadRemito(id, number, btn) {
+        const original = btn ? btn.innerHTML : '';
+        if (btn) { btn.disabled = true; btn.innerHTML = '⏳ Armando…'; }
+        try {
+            const res = await fetch(`/api/invoices/${id}/remito`);
+            if (!res.ok) {
+                const d = await res.json().catch(() => ({}));
+                toast(d.error || 'No se pudo armar el remito', 'error');
+                return;
+            }
+            const llenados = parseInt(res.headers.get('X-Weights-Filled') || '0');
+            const blob = await res.blob();
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `Remito_${number}.pdf`;
+            a.click();
+            URL.revokeObjectURL(url);
+            toast(llenados ? `Remito descargado · se completó el peso de ${llenados} ítem(s)` : 'Remito descargado', 'success');
+        } catch (err) {
+            toast('Error de descarga', 'error');
+        } finally {
+            if (btn) { btn.disabled = false; btn.innerHTML = original; }
         }
     }
 

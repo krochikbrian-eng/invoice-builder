@@ -2049,6 +2049,8 @@ async function loadHistory() {
                 <div class="history-actions">
                     <button onclick="downloadDoc(${inv.id}, '${inv.type || 'invoice'}')"
                             class="btn-primary px-4 py-2 rounded-xl text-sm flex-1">⬇ Descargar</button>
+                    <button onclick="downloadRemito(${inv.id}, ${inv.invoice_number}, this)"
+                            class="px-4 py-2 rounded-xl text-sm flex-1" style="background:rgba(137,180,250,0.12);color:#89b4fa;border:1px solid rgba(137,180,250,0.3);">📦 Remito</button>
                     ${!inv.all_sent ? `<button onclick="markSent(${inv.id})"
                             class="btn-success px-4 py-2 rounded-xl text-sm flex-1">✓ Enviado</button>` : ''}
                     <button onclick="deleteInvoice(${inv.id}, ${inv.invoice_number})"
@@ -2093,6 +2095,33 @@ async function deleteInvoice(id, number) {
         }
     } catch (err) {
         toast('Error: ' + err.message, 'error');
+    }
+}
+
+// Remito del envío: precios sin descuento y con pesos (completa los que falten)
+async function downloadRemito(id, number, btn) {
+    const original = btn ? btn.innerHTML : '';
+    if (btn) { btn.disabled = true; btn.innerHTML = '⏳ Armando…'; }
+    try {
+        const res = await fetch(`/api/invoices/${id}/remito`);
+        if (!res.ok) {
+            const d = await res.json().catch(() => ({}));
+            toast(d.error || 'No se pudo armar el remito', 'error');
+            return;
+        }
+        const llenados = parseInt(res.headers.get('X-Weights-Filled') || '0');
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `Remito_${number}.pdf`;
+        a.click();
+        URL.revokeObjectURL(url);
+        toast(llenados ? `Remito descargado · se completó el peso de ${llenados} ítem(s)` : 'Remito descargado', 'success');
+    } catch (err) {
+        toast('Error de descarga', 'error');
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = original; }
     }
 }
 

@@ -2658,6 +2658,62 @@ def get_invoices():
     conn.close()
     return jsonify(result)
 
+@app.route('/api/invoices/<int:invoice_id>/remito')
+def download_remito_pdf(invoice_id):
+    """Remito de un envío: precios SIN descuento y siempre con pesos.
+
+    Antes de armarlo completa el peso de los ítems que no lo tengan
+    (Keepa → MeliOS → IA), con un tope de tiempo para no colgar la descarga.
+    """
+    import time as _t
+    conn = get_db()
+    inv = conn.execute("SELECT * FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+    if inv is None:
+        conn.close()
+        return jsonify({'error': 'Invoice no encontrado'}), 404
+    rows = conn.execute("SELECT * FROM items WHERE invoice_id = ?", (invoice_id,)).fetchall()
+    company = (inv['company'] if 'company' in inv.keys() else 'zero') or 'zero'
+
+    # completar pesos faltantes (una consulta por producto, con tope de ~35 s)
+    faltan = {}
+    for r in rows:
+        if r['weight'] is None:
+            clave = (r['asin'] or '').strip() or ('titulo:' + (r['title'] or ''))
+            faltan.setdefault(clave, []).append(r)
+    completados, limite = 0, _t.time() + 35
+    for clave, grupo in faltan.items():
+        if _t.time() > limite:
+            break
+        r0 = grupo[0]
+        kg, dims, _origen = datos_paquete(r0['asin'], company, r0['title'])
+        if kg is None:
+            continue
+        for r in grupo:
+            if dims:
+                conn.execute("UPDATE items SET weight = ?, pkg_length = ?, pkg_width = ?, pkg_height = ? WHERE id = ?",
+                             (kg, dims[0], dims[1], dims[2], r['id']))
+            else:
+                conn.execute("UPDATE items SET weight = ? WHERE id = ?", (kg, r['id']))
+            completados += 1
+    if completados:
+        conn.commit()
+        rows = conn.execute("SELECT * FROM items WHERE invoice_id = ?", (invoice_id,)).fetchall()
+    conn.close()
+
+    # precios tal cual están en el ítem: sin el descuento del invoice
+    items = [{'title': r['title'], 'price': r['price'], 'qty': r['qty'], 'order_id': r['order_id'],
+              'tracking': r['tracking'] or '', 'asin': r['asin'] or '', 'weight': r['weight']} for r in rows]
+    try:
+        invoice_date = datetime.strptime(inv['date'], '%Y-%m-%d').date()
+    except Exception:
+        invoice_date = date.today()
+    pdf = generate_remito_pdf(inv['invoice_number'], invoice_date, items)
+    resp = make_response(send_file(pdf, mimetype='application/pdf', as_attachment=True,
+                                   download_name=f"Remito_{inv['invoice_number']}.pdf"))
+    resp.headers['X-Weights-Filled'] = str(completados)
+    resp.headers['Access-Control-Expose-Headers'] = 'X-Weights-Filled'
+    return resp
+
 @app.route('/api/invoices/<int:invoice_id>/download')
 def download_invoice(invoice_id):
     """Re-download an invoice."""
