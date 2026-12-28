@@ -1587,6 +1587,8 @@ def _pie_peso(items, estilo):
 
 def generate_remito_pdf(invoice_number, invoice_date, items):
     """Generate a simple remito PDF — austere, no logo, Helvetica."""
+    # El remito va siempre con el precio sin descuento
+    items = [dict(it, price=it.get('price_orig', it['price'])) for it in items]
     items = merge_invoice_rows(items)
     output = io.BytesIO()
     doc = SimpleDocTemplate(
@@ -2301,6 +2303,7 @@ def generate_invoice():
     discount = float(data.get('discount', 0) or 0)
     if discount > 0:
         for item in items:
+            item.setdefault('price_orig', item['price'])
             item['price'] = round(item['price'] * (1 - discount / 100), 1)
 
     invoice_number = get_next_invoice_number(company)
@@ -2461,6 +2464,7 @@ def generate_remito():
     discount = float(data.get('discount', 0) or 0)
     if discount > 0:
         for item in items:
+            item.setdefault('price_orig', item['price'])
             item['price'] = round(item['price'] * (1 - discount / 100), 1)
 
     invoice_number = get_next_invoice_number(company)
@@ -2818,6 +2822,7 @@ def add_items_to_invoice(invoice_id):
         return {
             'title': row['title'] or '',
             'price': price,
+            'price_orig': row['price'] or 0,
             'qty': qty,
             'order_id': row['order_id'] or '',
             'tracking': (row['tracking'] if 'tracking' in row.keys() else '') or '',
@@ -3012,6 +3017,7 @@ def _apply_invoice_discount(inv, items):
     d = _effective_discount(inv, items)
     if d > 0:
         for it in items:
+            it.setdefault('price_orig', it['price'])
             it['price'] = discounted_price(it['price'], d)
     return items
 
