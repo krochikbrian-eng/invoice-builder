@@ -561,10 +561,10 @@
                 <h2 class="text-xl font-semibold">📋 Historial de Invoices</h2>
                 <div class="flex items-center gap-3">
                     <span id="history-stats" class="text-xs text-gray-500"></span>
-                    <select id="history-type" class="field px-3 py-1.5 text-sm cursor-pointer" onchange="renderHistory()"
-                            title="Filtrar por tipo de documento">
+                    <select id="history-type" class="field pill-select py-1.5 text-sm cursor-pointer" onchange="renderHistory()"
+                            style="width:auto; min-width:0;">
                         <option value="all">Todos</option>
-                        <option value="invoice">📄 Invoice (común)</option>
+                        <option value="invoice">📄 Invoice</option>
                         <option value="remito">⭐ Especial</option>
                     </select>
                     <div class="field flex items-center gap-2 px-3 py-1.5">
