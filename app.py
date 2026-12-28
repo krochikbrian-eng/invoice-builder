@@ -1755,9 +1755,10 @@ import secrets as _secrets
 import time as _time
 from datetime import timedelta as _timedelta
 
-ROLES = ('admin', 'lime')
+# 'entregas' ve y opera todo, igual que admin; solo el admin puede cambiar contraseñas.
+ROLES = ('admin', 'lime', 'entregas')
 ROLE_COMPANY = {'lime': 'lime'}            # roles atados a una sola empresa
-ROLE_NAMES = {'admin': 'Administrador', 'lime': 'Limesquare'}
+ROLE_NAMES = {'admin': 'Administrador', 'lime': 'Limesquare', 'entregas': 'Entregas'}
 
 AUTH_PATH = os.path.join(DATA_DIR, 'auth.json')
 _AUTH_LOCK = _threading.RLock()
